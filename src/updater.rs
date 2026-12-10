@@ -144,7 +144,10 @@ pub async fn self_update(tag: &str) -> Result<std::path::PathBuf, String> {
 
     std::fs::rename(&tmp, &exe).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("could not replace binary (is {} writable?): {e}", exe.display())
+        format!(
+            "could not replace binary (is {} writable?): {e}",
+            exe.display()
+        )
     })?;
 
     Ok(exe)
@@ -175,13 +178,17 @@ mod tests {
 
     #[test]
     fn location_tag_case_insensitive_and_trailing_slash() {
-        let headers = "HTTP/1.1 302 Found\r\nLocation: https://github.com/o/r/releases/tag/1.4.0/\r\n";
+        let headers =
+            "HTTP/1.1 302 Found\r\nLocation: https://github.com/o/r/releases/tag/1.4.0/\r\n";
         assert_eq!(parse_location_tag(headers).as_deref(), Some("1.4.0"));
     }
 
     #[test]
     fn no_location_tag() {
-        assert_eq!(parse_location_tag("HTTP/2 200\r\ncontent-type: text/html\r\n"), None);
+        assert_eq!(
+            parse_location_tag("HTTP/2 200\r\ncontent-type: text/html\r\n"),
+            None
+        );
         assert_eq!(
             parse_location_tag("HTTP/2 302\r\nlocation: https://github.com/o/r/releases\r\n"),
             None
