@@ -56,6 +56,10 @@ enum ReleaseStatus {
 const ICON_AVAILABLE_SVG: &[u8] = include_bytes!("../icons/updates-available.svg");
 const ICON_UP_TO_DATE_SVG: &[u8] = include_bytes!("../icons/updates-ok.svg");
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The flags track independent UI states"
+)]
 pub struct Window {
     core: app::Core,
     popup: Option<window::Id>,
@@ -98,7 +102,7 @@ pub enum Message {
         refresh: bool,
     },
     Checked(UpdateReport),
-    /// Install all pending updates in place (PackageKit + flatpak).
+    /// Install all pending updates in place (`PackageKit` + flatpak).
     Install,
     InstallProgress(f32),
     Installed(Result<(), String>),
@@ -202,11 +206,10 @@ impl Window {
     }
 
     fn section(
-        &self,
         title: &str,
         note: Option<&str>,
         items: &[&UpdateItem],
-    ) -> Option<Element<'_, Message>> {
+    ) -> Option<Element<'static, Message>> {
         if items.is_empty() {
             return None;
         }
@@ -294,7 +297,7 @@ impl cosmic::Application for Window {
         // (apt-daily.timer), so this only re-reads the cached state — no polkit
         // prompt — and re-queries flatpak.
         fn periodic_check() -> Subscription<Message> {
-            const INTERVAL: Duration = Duration::from_secs(60 * 60); // hourly
+            const INTERVAL: Duration = Duration::from_hours(1);
             Subscription::run_with("updates-periodic-check", |_| {
                 stream::channel(1, |mut output: mpsc::Sender<Message>| async move {
                     let mut timer = tokio::time::interval(INTERVAL);
@@ -329,7 +332,7 @@ impl cosmic::Application for Window {
         // update if the user enabled it). Far less frequent than the package
         // check since releases are rare.
         fn periodic_release_check() -> Subscription<Message> {
-            const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60); // 6 hours
+            const INTERVAL: Duration = Duration::from_hours(6);
             Subscription::run_with("updates-release-check", |_| {
                 stream::channel(1, |mut output: mpsc::Sender<Message>| async move {
                     let mut timer = tokio::time::interval(INTERVAL);
@@ -354,6 +357,10 @@ impl cosmic::Application for Window {
         ])
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The match handles the applet's messages together"
+    )]
     fn update(&mut self, message: Self::Message) -> app::Task<Self::Message> {
         match message {
             Message::TogglePopup => {
@@ -596,11 +603,11 @@ impl cosmic::Application for Window {
         let (_pad_shrinkable, pad_regular) = self.core.applet.suggested_padding(true);
         let button = if horizontal {
             button::custom(container(content).center_y(Length::Fill))
-                .height(Length::Fixed((suggested.1 + 2 * pad_regular) as f32))
+                .height(Length::Fixed(f32::from(suggested.1 + 2 * pad_regular)))
                 .padding([0, pad_regular])
         } else {
             button::custom(container(content).center_x(Length::Fill))
-                .width(Length::Fixed((suggested.0 + 2 * pad_regular) as f32))
+                .width(Length::Fixed(f32::from(suggested.0 + 2 * pad_regular)))
                 .padding([pad_regular, 0])
         }
         .on_press_down(Message::TogglePopup)
@@ -609,6 +616,10 @@ impl cosmic::Application for Window {
         autosize::autosize(button, AUTOSIZE_MAIN_ID.clone()).into()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The popup layout is built in display order"
+    )]
     fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
         let Spacing {
             space_xxs,
@@ -683,17 +694,17 @@ impl cosmic::Application for Window {
         let mut sections = column![].spacing(space_s);
         let mut any = false;
         let system: Vec<&UpdateItem> = self.report.installable_system().collect();
-        if let Some(s) = self.section("System", None, &system) {
+        if let Some(s) = Self::section("System", None, &system) {
             sections = sections.push(s);
             any = true;
         }
         let flatpak: Vec<&UpdateItem> = self.report.flatpak.iter().collect();
-        if let Some(s) = self.section("Flatpak", None, &flatpak) {
+        if let Some(s) = Self::section("Flatpak", None, &flatpak) {
             sections = sections.push(s);
             any = true;
         }
         let removals: Vec<&UpdateItem> = self.report.system_with(Action::Remove).collect();
-        if let Some(s) = self.section(
+        if let Some(s) = Self::section(
             "Will be removed",
             Some("Superseded packages apt removes as part of the update."),
             &removals,
@@ -702,7 +713,7 @@ impl cosmic::Application for Window {
             any = true;
         }
         let blocked: Vec<&UpdateItem> = self.report.system_with(Action::Blocked).collect();
-        if let Some(s) = self.section(
+        if let Some(s) = Self::section(
             "Held back",
             Some("Not upgradable right now; left untouched."),
             &blocked,

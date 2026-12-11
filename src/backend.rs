@@ -18,7 +18,7 @@ pub enum Source {
     Flatpak,
 }
 
-/// What PackageKit intends to do with a package when the update list is
+/// What `PackageKit` intends to do with a package when the update list is
 /// applied. aptcc's `GetUpdates` resolves a full dist-upgrade, so alongside
 /// plain upgrades it also reports packages that will be newly pulled in,
 /// removed (e.g. superseded by a renamed driver series) or held back.
@@ -35,11 +35,12 @@ pub enum Action {
 
 impl Action {
     /// Whether this item should be part of the install transaction.
+    #[must_use]
     pub fn installable(self) -> bool {
         matches!(self, Action::Update | Action::Install)
     }
 
-    /// Map a PackageKit `PkInfoEnum` (low 16 bits of the `Package` signal's
+    /// Map a `PackageKit` `PkInfoEnum` (low 16 bits of the `Package` signal's
     /// `info`; aptcc packs the update severity into the high bits).
     fn from_pk_info(info: u32) -> Self {
         match info & 0xFFFF {
@@ -58,7 +59,7 @@ pub struct UpdateItem {
     pub version: String,
     pub summary: String,
     pub source: Source,
-    /// Full PackageKit id ("name;version;arch;data") for system updates — needed
+    /// Full `PackageKit` id ("name;version;arch;data") for system updates — needed
     /// to drive an in-place update transaction. Empty for flatpak (which we
     /// update as a whole).
     pub package_id: String,
@@ -77,7 +78,7 @@ pub enum InstallEvent {
 }
 
 /// The result of a check: the updates found plus any non-fatal errors so the
-/// UI can show partial results (e.g. flatpak worked but PackageKit failed).
+/// UI can show partial results (e.g. flatpak worked but `PackageKit` failed).
 #[derive(Debug, Clone, Default)]
 pub struct UpdateReport {
     pub system: Vec<UpdateItem>,
@@ -88,6 +89,7 @@ pub struct UpdateReport {
 impl UpdateReport {
     /// Number of updates that will actually be installed. Removals and
     /// held-back packages are side effects of the upgrade, not updates.
+    #[must_use]
     pub fn total(&self) -> usize {
         self.installable_system().count() + self.flatpak.len()
     }
@@ -124,10 +126,10 @@ trait PackageKit {
     default_service = "org.freedesktop.PackageKit"
 )]
 trait PkTransaction {
-    /// `filter` is a PkBitfield; `1 << PK_FILTER_ENUM_NONE` (== 2) means no filter.
+    /// `filter` is a `PkBitfield`; `1 << PK_FILTER_ENUM_NONE` (== 2) means no filter.
     fn get_updates(&self, filter: u64) -> zbus::Result<()>;
     fn refresh_cache(&self, force: bool) -> zbus::Result<()>;
-    /// Install the given package ids. `transaction_flags` is a PkBitfield.
+    /// Install the given package ids. `transaction_flags` is a `PkBitfield`.
     fn update_packages(&self, transaction_flags: u64, package_ids: &[&str]) -> zbus::Result<()>;
     /// Hints for the daemon. `interactive=true` lets the polkit agent show a
     /// prompt rather than failing silently when authorization is needed.
@@ -167,7 +169,7 @@ async fn new_transaction<'a>(
     PkTransactionProxy::builder(conn).path(path)?.build().await
 }
 
-/// Ask PackageKit for available system updates (reads the local cache).
+/// Ask `PackageKit` for available system updates (reads the local cache).
 async fn pk_get_updates(conn: &zbus::Connection) -> zbus::Result<Vec<UpdateItem>> {
     let pk = PackageKitProxy::new(conn).await?;
     let tx = new_transaction(conn, &pk).await?;
@@ -188,7 +190,7 @@ async fn pk_get_updates(conn: &zbus::Connection) -> zbus::Result<Vec<UpdateItem>
                 if let Ok(args) = sig.args() {
                     let action = Action::from_pk_info(*args.info());
                     // package_id is "name;version;arch;data"
-                    let id = args.package_id().to_string();
+                    let id = args.package_id().clone();
                     let mut parts = id.splitn(4, ';');
                     let name = parts.next().unwrap_or_default().to_string();
                     // For a removal the id carries the (never-installed)
@@ -201,7 +203,7 @@ async fn pk_get_updates(conn: &zbus::Connection) -> zbus::Result<Vec<UpdateItem>
                     items.push(UpdateItem {
                         name,
                         version,
-                        summary: args.summary().to_string(),
+                        summary: args.summary().clone(),
                         source: Source::System,
                         package_id: id,
                         action,
@@ -210,7 +212,7 @@ async fn pk_get_updates(conn: &zbus::Connection) -> zbus::Result<Vec<UpdateItem>
                 }
             }
             Some(sig) = errors.next() => {
-                error = Some(sig.args()?.details().to_string());
+                error = Some(sig.args()?.details().clone());
             }
             Some(sig) = finished.next() => {
                 let exit = *sig.args()?.exit();
@@ -247,7 +249,7 @@ async fn pk_refresh_cache(conn: &zbus::Connection) -> zbus::Result<()> {
         tokio::select! {
             biased;
             Some(sig) = errors.next() => {
-                error = Some(sig.args()?.details().to_string());
+                error = Some(sig.args()?.details().clone());
             }
             Some(sig) = finished.next() => {
                 let exit = *sig.args()?.exit();
@@ -288,38 +290,64 @@ async fn system_updates(refresh: bool) -> (Result<Vec<UpdateItem>, String>, Opti
     )
 }
 
-/// Query flatpak for updatable refs. `remote-ls --updates` contacts the remotes,
-/// so it always reflects the latest state regardless of `refresh`.
+/// Query only remotes with installed refs, avoiding unrelated remote metadata.
 async fn flatpak_updates(installation: &'static str) -> Result<Vec<UpdateItem>, String> {
     let output = tokio::process::Command::new("flatpak")
-        .args([
-            "remote-ls",
-            "--updates",
-            installation,
-            // `name` is the human-readable application name (e.g. "Firefox"),
-            // `application` is the reverse-DNS ID used as a fallback.
-            "--columns=name,application,version",
-        ])
+        .args(["list", installation, "--all", "--columns=origin"])
         .kill_on_drop(true)
         .output()
         .await;
 
     let output = match output {
         Ok(o) => o,
-        // flatpak not installed is not an error worth surfacing loudly.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("flatpak failed to start: {e}")),
     };
-
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("flatpak {installation}: {}", stderr.trim()));
+        return Err(format!(
+            "flatpak {installation}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
 
-    Ok(parse_flatpak_updates(
-        &String::from_utf8_lossy(&output.stdout),
-        installation,
-    ))
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let remotes = flatpak_remotes(&stdout);
+    let mut updates = Vec::new();
+    for remote in remotes {
+        let output = tokio::process::Command::new("flatpak")
+            .args([
+                "remote-ls",
+                "--updates",
+                installation,
+                // `name` is human-readable; `application` is the fallback ID.
+                "--columns=name,application,version",
+                "--",
+                remote,
+            ])
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|e| format!("flatpak failed to start: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "flatpak {installation} {remote}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        updates.extend(parse_flatpak_updates(
+            &String::from_utf8_lossy(&output.stdout),
+            installation,
+        ));
+    }
+    Ok(updates)
+}
+
+fn flatpak_remotes(stdout: &str) -> std::collections::BTreeSet<&str> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty() && *origin != "-")
+        .collect()
 }
 
 fn parse_flatpak_updates(stdout: &str, installation: &'static str) -> Vec<UpdateItem> {
@@ -387,7 +415,7 @@ pub async fn check_for_updates(refresh: bool) -> UpdateReport {
     report
 }
 
-/// Install the given system package ids via PackageKit. Authorization is
+/// Install the given system package ids via `PackageKit`. Authorization is
 /// requested through polkit (the COSMIC agent shows the prompt). `on_progress`
 /// is called with this step's completion fraction (0.0..=1.0).
 async fn pk_update_packages(
@@ -425,8 +453,10 @@ async fn pk_update_packages(
         tokio::select! {
             biased;
             Some(sig) = errors.next() => {
-                error = Some(sig.args().map(|args| format!("Update failed: {}", args.details()))
-                    .unwrap_or_else(|_| "Update failed".to_string()));
+                error = Some(sig.args().map_or_else(
+                    |_| "Update failed".to_string(),
+                    |args| format!("Update failed: {}", args.details()),
+                ));
             }
             Some(sig) = finished.next() => {
                 let exit = *sig.args().map_err(|e| e.to_string())?.exit();
@@ -442,9 +472,10 @@ async fn pk_update_packages(
             // re-read it whenever an item makes progress.
             Some(_) = progress.next() => {
                 if let Ok(pct) = tx.percentage().await
+                    && let Ok(pct) = u8::try_from(pct)
                     && pct <= 100
                 {
-                    on_progress(pct as f32 / 100.0);
+                    on_progress(f32::from(pct) / 100.0);
                 }
             }
             else => return Err("Update ended without a Finished signal".into()),
@@ -481,6 +512,7 @@ async fn flatpak_update(installation: &str) -> Result<(), String> {
 /// System updates are installed first (weighted to the first half of the bar
 /// when flatpaks follow), then flatpaks. Partial failures are collected and
 /// reported together so one source failing doesn't hide the other's success.
+#[must_use]
 pub fn install_updates(
     system_ids: Vec<String>,
     flatpak_installations: Vec<&'static str>,
@@ -536,9 +568,10 @@ pub fn install_updates(
     rx
 }
 
-/// A stream that yields once each time PackageKit's set of updates changes
+/// A stream that yields once each time `PackageKit`'s set of updates changes
 /// (e.g. after the COSMIC Store installs something). Lets the applet refresh
 /// immediately instead of waiting for its periodic timer.
+#[must_use]
 pub fn updates_changed_stream() -> futures::channel::mpsc::UnboundedReceiver<()> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     tokio::spawn(async move {
@@ -575,6 +608,16 @@ pub fn updates_changed_stream() -> futures::channel::mpsc::UnboundedReceiver<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flatpak_remotes_deduplicate_installed_origins() {
+        let remotes = flatpak_remotes("flathub\nflathub\n fedora \n-\n\n");
+        assert_eq!(
+            remotes.into_iter().collect::<Vec<_>>(),
+            ["fedora", "flathub"]
+        );
+        assert!(flatpak_remotes("").is_empty());
+    }
 
     #[test]
     fn flatpak_rows_preserve_names_and_installation() {

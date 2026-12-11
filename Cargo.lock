@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-applet-updates"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "futures",
  "jiff",

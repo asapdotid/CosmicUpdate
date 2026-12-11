@@ -1,6 +1,6 @@
 [package]
 name = "cosmic-applet-updates"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "A COSMIC panel applet that shows pending app and system updates and lets you check for new ones."
@@ -26,6 +26,9 @@ jiff = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-log = "0.2"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
 
 [profile.release]
 lto = "thin"
