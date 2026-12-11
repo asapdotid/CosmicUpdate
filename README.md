@@ -8,7 +8,7 @@ be added to the COSMIC panel or dock like any built-in applet.
 
 | Updates available | Up to date |
 |:---:|:---:|
-| ![Updates available](assets/updates-available.png) | ![Up to date](assets/up-to-date.png) |
+| ![Updates available](assets/update_2026-12-11.png) | ![Up to date](assets/updated_2026-12-11.png) |
 
 ## What it does
 
