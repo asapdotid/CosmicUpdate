@@ -9,9 +9,10 @@ use cosmic::{
     cctk::sctk::reexports::calloop,
     cosmic_theme::Spacing,
     iced::{
-        Alignment, Length, Subscription, stream,
+        Alignment, Length, Subscription,
         futures::{SinkExt, StreamExt, channel::mpsc},
         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
+        stream,
         widget::{column, row},
         window,
     },
@@ -51,10 +52,14 @@ enum ReleaseStatus {
 }
 
 // Status badges with the colour baked in: a dark-yellow seal with an up-arrow
-// when updates are pending, and a green seal with a checkmark when up to date.
+// when updates are pending, and a white seal with a checkmark when up to date.
 const ICON_AVAILABLE_SVG: &[u8] = include_bytes!("../icons/updates-available.svg");
 const ICON_UP_TO_DATE_SVG: &[u8] = include_bytes!("../icons/updates-ok.svg");
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The flags track independent UI states"
+)]
 pub struct Window {
     core: app::Core,
     popup: Option<window::Id>,
@@ -97,7 +102,7 @@ pub enum Message {
         refresh: bool,
     },
     Checked(UpdateReport),
-    /// Install all pending updates in place (PackageKit + flatpak).
+    /// Install all pending updates in place (`PackageKit` + flatpak).
     Install,
     InstallProgress(f32),
     Installed(Result<(), String>),
@@ -117,7 +122,7 @@ pub enum Message {
 
 impl Window {
     fn run_check(&mut self, refresh: bool) -> app::Task<Message> {
-        if self.checking {
+        if self.checking || self.installing {
             return Task::none();
         }
         self.checking = true;
@@ -140,7 +145,15 @@ impl Window {
             .installable_system()
             .map(|i| i.package_id.clone())
             .collect();
-        let flatpak = !self.report.flatpak.is_empty();
+        let flatpak: Vec<_> = ["--user", "--system"]
+            .into_iter()
+            .filter(|scope| {
+                self.report
+                    .flatpak
+                    .iter()
+                    .any(|item| item.installation == *scope)
+            })
+            .collect();
         cosmic::task::stream(backend::install_updates(system_ids, flatpak).map(|ev| {
             cosmic::Action::App(match ev {
                 backend::InstallEvent::Progress(p) => Message::InstallProgress(p),
@@ -178,6 +191,12 @@ impl Window {
 
     /// The coloured status badge, sized for the given pixel size.
     fn status_icon(&self, size: u16) -> cosmic::widget::icon::Icon {
+        if !self.report.errors.is_empty() || self.install_error.is_some() {
+            return icon::from_name("dialog-warning-symbolic")
+                .symbolic(true)
+                .size(size)
+                .into();
+        }
         let bytes: &'static [u8] = if self.report.total() > 0 {
             ICON_AVAILABLE_SVG
         } else {
@@ -187,17 +206,17 @@ impl Window {
     }
 
     fn section(
-        &self,
         title: &str,
         note: Option<&str>,
         items: &[&UpdateItem],
-    ) -> Option<Element<'_, Message>> {
+    ) -> Option<Element<'static, Message>> {
         if items.is_empty() {
             return None;
         }
         let Spacing { space_xxs, .. } = theme::active().cosmic().spacing;
 
-        let mut col = column![text::heading(format!("{title} ({})", items.len()))].spacing(space_xxs);
+        let mut col =
+            column![text::heading(format!("{title} ({})", items.len()))].spacing(space_xxs);
         if let Some(note) = note {
             col = col.push(text::caption(note.to_string()));
         }
@@ -278,7 +297,7 @@ impl cosmic::Application for Window {
         // (apt-daily.timer), so this only re-reads the cached state — no polkit
         // prompt — and re-queries flatpak.
         fn periodic_check() -> Subscription<Message> {
-            const INTERVAL: Duration = Duration::from_secs(60 * 60); // hourly
+            const INTERVAL: Duration = Duration::from_hours(1);
             Subscription::run_with("updates-periodic-check", |_| {
                 stream::channel(1, |mut output: mpsc::Sender<Message>| async move {
                     let mut timer = tokio::time::interval(INTERVAL);
@@ -288,7 +307,11 @@ impl cosmic::Application for Window {
                     timer.tick().await;
                     loop {
                         timer.tick().await;
-                        if output.send(Message::Check { refresh: false }).await.is_err() {
+                        if output
+                            .send(Message::Check { refresh: false })
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -309,7 +332,7 @@ impl cosmic::Application for Window {
         // update if the user enabled it). Far less frequent than the package
         // check since releases are rare.
         fn periodic_release_check() -> Subscription<Message> {
-            const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60); // 6 hours
+            const INTERVAL: Duration = Duration::from_hours(6);
             Subscription::run_with("updates-release-check", |_| {
                 stream::channel(1, |mut output: mpsc::Sender<Message>| async move {
                     let mut timer = tokio::time::interval(INTERVAL);
@@ -334,6 +357,10 @@ impl cosmic::Application for Window {
         ])
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The match handles the applet's messages together"
+    )]
     fn update(&mut self, message: Self::Message) -> app::Task<Self::Message> {
         match message {
             Message::TogglePopup => {
@@ -366,11 +393,7 @@ impl cosmic::Application for Window {
             Message::Checked(report) => {
                 self.checking = false;
                 self.report = report;
-                self.last_checked = Some(
-                    jiff::Zoned::now()
-                        .strftime("%H:%M")
-                        .to_string(),
-                );
+                self.last_checked = Some(jiff::Zoned::now().strftime("%H:%M").to_string());
                 // Honour an install that was clicked while this check was in
                 // flight, now that the list it will act on is current.
                 if std::mem::take(&mut self.install_pending)
@@ -437,8 +460,7 @@ impl cosmic::Application for Window {
                     // (its binary reports an older version than its tag); applying
                     // again would loop forever, so we stop and leave it shown as
                     // available for a manual decision.
-                    let already_applied =
-                        self.last_auto_update.as_deref() == Some(tag.as_str());
+                    let already_applied = self.last_auto_update.as_deref() == Some(tag.as_str());
                     if self.auto_update && !self.self_updating && !already_applied {
                         self.self_updating = true;
                         return Self::do_self_update(tag);
@@ -520,8 +542,7 @@ impl cosmic::Application for Window {
                 let err = updater::relaunch(&exe);
                 tracing::error!("relaunch after self-update failed: {err}");
                 self.self_updating = false;
-                self.release =
-                    ReleaseStatus::Error(format!("Updated, but relaunch failed: {err}"));
+                self.release = ReleaseStatus::Error(format!("Updated, but relaunch failed: {err}"));
                 Task::none()
             }
             Message::SelfUpdated(_tag, Err(e)) => {
@@ -582,11 +603,11 @@ impl cosmic::Application for Window {
         let (_pad_shrinkable, pad_regular) = self.core.applet.suggested_padding(true);
         let button = if horizontal {
             button::custom(container(content).center_y(Length::Fill))
-                .height(Length::Fixed((suggested.1 + 2 * pad_regular) as f32))
+                .height(Length::Fixed(f32::from(suggested.1 + 2 * pad_regular)))
                 .padding([0, pad_regular])
         } else {
             button::custom(container(content).center_x(Length::Fill))
-                .width(Length::Fixed((suggested.0 + 2 * pad_regular) as f32))
+                .width(Length::Fixed(f32::from(suggested.0 + 2 * pad_regular)))
                 .padding([pad_regular, 0])
         }
         .on_press_down(Message::TogglePopup)
@@ -595,6 +616,10 @@ impl cosmic::Application for Window {
         autosize::autosize(button, AUTOSIZE_MAIN_ID.clone()).into()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The popup layout is built in display order"
+    )]
     fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
         let Spacing {
             space_xxs,
@@ -612,6 +637,8 @@ impl cosmic::Application for Window {
         // Header / summary line.
         let summary = if self.checking {
             text::body("Checking for updates…")
+        } else if total == 0 && (!self.report.errors.is_empty() || self.install_error.is_some()) {
+            text::body("Update status is incomplete")
         } else if total == 0 {
             text::body("Your system is up to date")
         } else {
@@ -656,11 +683,9 @@ impl cosmic::Application for Window {
         }
         for err in &error_lines {
             content = content.push(
-                padded_control(
-                    text::caption(err.clone()).class(cosmic::theme::Text::Color(
-                        theme::active().cosmic().destructive_color().into(),
-                    )),
-                )
+                padded_control(text::caption(err.clone()).class(cosmic::theme::Text::Color(
+                    theme::active().cosmic().destructive_color().into(),
+                )))
                 .padding([space_xxs, space_m]),
             );
         }
@@ -669,17 +694,17 @@ impl cosmic::Application for Window {
         let mut sections = column![].spacing(space_s);
         let mut any = false;
         let system: Vec<&UpdateItem> = self.report.installable_system().collect();
-        if let Some(s) = self.section("System", None, &system) {
+        if let Some(s) = Self::section("System", None, &system) {
             sections = sections.push(s);
             any = true;
         }
         let flatpak: Vec<&UpdateItem> = self.report.flatpak.iter().collect();
-        if let Some(s) = self.section("Flatpak", None, &flatpak) {
+        if let Some(s) = Self::section("Flatpak", None, &flatpak) {
             sections = sections.push(s);
             any = true;
         }
         let removals: Vec<&UpdateItem> = self.report.system_with(Action::Remove).collect();
-        if let Some(s) = self.section(
+        if let Some(s) = Self::section(
             "Will be removed",
             Some("Superseded packages apt removes as part of the update."),
             &removals,
@@ -688,7 +713,7 @@ impl cosmic::Application for Window {
             any = true;
         }
         let blocked: Vec<&UpdateItem> = self.report.system_with(Action::Blocked).collect();
-        if let Some(s) = self.section(
+        if let Some(s) = Self::section(
             "Held back",
             Some("Not upgradable right now; left untouched."),
             &blocked,
@@ -736,23 +761,23 @@ impl cosmic::Application for Window {
                     "Install {total} update{}",
                     if total == 1 { "" } else { "s" }
                 ))
-                .leading_icon(
-                    icon::from_name("system-software-install-symbolic").symbolic(true),
-                )
-                .on_press(Message::Install)
+                .leading_icon(icon::from_name("system-software-install-symbolic").symbolic(true))
+                .on_press_maybe((total > 0).then_some(Message::Install))
                 .width(Length::Fill);
                 content = content.push(padded_control(install_button));
 
                 // Secondary: open the full COSMIC Store to browse/review.
                 content = content.push(
-                    menu_button(row![
-                        icon::from_name("system-software-install-symbolic")
-                            .symbolic(true)
-                            .size(16),
-                        text::body("Open in COSMIC Store"),
-                    ]
-                    .spacing(space_s)
-                    .align_y(Alignment::Center))
+                    menu_button(
+                        row![
+                            icon::from_name("system-software-install-symbolic")
+                                .symbolic(true)
+                                .size(16),
+                            text::body("Open in COSMIC Store"),
+                        ]
+                        .spacing(space_s)
+                        .align_y(Alignment::Center),
+                    )
                     .on_press(Message::OpenStore),
                 );
             }

@@ -23,6 +23,9 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// answers with a 302 to `…/releases/tag/<tag>`, and unlike the API it isn't
 /// subject to the 60-requests/hour anonymous quota that the whole LAN's
 /// public IP shares.
+///
+/// # Errors
+/// Returns an error if `curl` cannot run, GitHub is unreachable, or no release exists.
 pub async fn latest_release() -> Result<String, String> {
     let url = format!("https://github.com/{REPO}/releases/latest");
     // -I: headers only; without -L the 302 itself is the answer (exit 0 —
@@ -86,6 +89,7 @@ fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
 
 /// Whether `latest` is a strictly newer version than `current`. Falls back to a
 /// string comparison if either tag isn't parseable as semver.
+#[must_use]
 pub fn is_newer(latest: &str, current: &str) -> bool {
     match (parse_semver(latest), parse_semver(current)) {
         (Some(l), Some(c)) => l > c,
@@ -100,6 +104,9 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 /// The path is captured here *before* the swap on purpose: once the running
 /// binary's file is unlinked, `std::env::current_exe()` starts returning a path
 /// with a `" (deleted)"` suffix, which is useless for re-exec.
+///
+/// # Errors
+/// Returns an error if the binary cannot be downloaded, validated, or replaced.
 pub async fn self_update(tag: &str) -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate self: {e}"))?;
     let dir = exe
@@ -144,7 +151,10 @@ pub async fn self_update(tag: &str) -> Result<std::path::PathBuf, String> {
 
     std::fs::rename(&tmp, &exe).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("could not replace binary (is {} writable?): {e}", exe.display())
+        format!(
+            "could not replace binary (is {} writable?): {e}",
+            exe.display()
+        )
     })?;
 
     Ok(exe)
@@ -156,6 +166,7 @@ pub async fn self_update(tag: &str) -> Result<std::path::PathBuf, String> {
 ///
 /// `exe` must be the path captured *before* the binary was swapped — see
 /// [`self_update`]; `std::env::current_exe()` is unreliable after the swap.
+#[must_use]
 pub fn relaunch(exe: &std::path::Path) -> std::io::Error {
     // `exec` only returns on failure.
     std::process::Command::new(exe)
@@ -175,13 +186,17 @@ mod tests {
 
     #[test]
     fn location_tag_case_insensitive_and_trailing_slash() {
-        let headers = "HTTP/1.1 302 Found\r\nLocation: https://github.com/o/r/releases/tag/1.4.0/\r\n";
+        let headers =
+            "HTTP/1.1 302 Found\r\nLocation: https://github.com/o/r/releases/tag/1.4.0/\r\n";
         assert_eq!(parse_location_tag(headers).as_deref(), Some("1.4.0"));
     }
 
     #[test]
     fn no_location_tag() {
-        assert_eq!(parse_location_tag("HTTP/2 200\r\ncontent-type: text/html\r\n"), None);
+        assert_eq!(
+            parse_location_tag("HTTP/2 200\r\ncontent-type: text/html\r\n"),
+            None
+        );
         assert_eq!(
             parse_location_tag("HTTP/2 302\r\nlocation: https://github.com/o/r/releases\r\n"),
             None
