@@ -17,7 +17,10 @@ use cosmic::{
         window,
     },
     theme,
-    widget::{Id, autosize, button, container, divider, icon, scrollable, settings, text, toggler},
+    widget::{
+        Id, autosize, button, container, divider, dropdown, icon, scrollable, settings, text,
+        toggler,
+    },
 };
 
 use cosmic::applet::token::subscription::{
@@ -34,6 +37,11 @@ static AUTOSIZE_MAIN_ID: LazyLock<Id> = LazyLock::new(|| Id::new("updates-autosi
 const CONFIG_VERSION: u64 = 1;
 /// Config key for the "automatically update the applet" toggle.
 const AUTO_UPDATE_KEY: &str = "auto-update";
+const AVAILABLE_COLOR_KEY: &str = "available-icon-color";
+const UP_TO_DATE_COLOR_KEY: &str = "up-to-date-icon-color";
+const AVAILABLE_STYLE_KEY: &str = "available-icon-style";
+const UP_TO_DATE_STYLE_KEY: &str = "up-to-date-icon-style";
+const ICON_STYLES: &[&str] = &["Circle", "Square", "Diamond", "Arcs", "Minimal"];
 /// The release tag we last auto-installed. Prevents an endless update loop when
 /// a release is mis-versioned (its binary reports an older version than its tag,
 /// so it always looks "newer"): we only auto-apply a given tag once.
@@ -51,10 +59,21 @@ enum ReleaseStatus {
     Error(String),
 }
 
-// Status badges with the colour baked in: a dark-yellow seal with an up-arrow
-// when updates are pending, and a white seal with a checkmark when up to date.
-const ICON_AVAILABLE_SVG: &[u8] = include_bytes!("../icons/updates-available.svg");
-const ICON_UP_TO_DATE_SVG: &[u8] = include_bytes!("../icons/updates-ok.svg");
+// Embedded icons also work when the applet is installed without an icon theme.
+const ICON_AVAILABLE_SVG: [&[u8]; 5] = [
+    include_bytes!("../icons/updates-available.svg"),
+    include_bytes!("../icons/updates-available-square.svg"),
+    include_bytes!("../icons/updates-available-diamond.svg"),
+    include_bytes!("../icons/updates-available-arcs.svg"),
+    include_bytes!("../icons/updates-available-minimal.svg"),
+];
+const ICON_UP_TO_DATE_SVG: [&[u8]; 5] = [
+    include_bytes!("../icons/updates-ok.svg"),
+    include_bytes!("../icons/updates-ok-square.svg"),
+    include_bytes!("../icons/updates-ok-diamond.svg"),
+    include_bytes!("../icons/updates-ok-arcs.svg"),
+    include_bytes!("../icons/updates-ok-minimal.svg"),
+];
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -81,6 +100,10 @@ pub struct Window {
     config: Option<cosmic_config::Config>,
     /// Whether to auto-install newer releases of the applet itself.
     auto_update: bool,
+    available_icon_color: bool,
+    up_to_date_icon_color: bool,
+    available_icon_style: usize,
+    up_to_date_icon_style: usize,
     /// True while the settings panel is showing instead of the updates list.
     show_settings: bool,
     /// Latest-release status for the applet's own version.
@@ -113,6 +136,10 @@ pub enum Message {
     CheckRelease,
     ReleaseChecked(Result<String, String>),
     SetAutoUpdate(bool),
+    SetAvailableIconColor(bool),
+    SetUpToDateIconColor(bool),
+    SetAvailableIconStyle(usize),
+    SetUpToDateIconStyle(usize),
     /// Download and install the given release tag of the applet, then relaunch.
     SelfUpdate(String),
     /// Carries the tag that was installed and the path of the replaced binary.
@@ -189,7 +216,6 @@ impl Window {
         }
     }
 
-    /// The coloured status badge, sized for the given pixel size.
     fn status_icon(&self, size: u16) -> cosmic::widget::icon::Icon {
         if !self.report.errors.is_empty() || self.install_error.is_some() {
             return icon::from_name("dialog-warning-symbolic")
@@ -197,12 +223,15 @@ impl Window {
                 .size(size)
                 .into();
         }
-        let bytes: &'static [u8] = if self.report.total() > 0 {
-            ICON_AVAILABLE_SVG
+        let available = self.report.total() > 0;
+        let (style, color) = if available {
+            (self.available_icon_style, self.available_icon_color)
         } else {
-            ICON_UP_TO_DATE_SVG
+            (self.up_to_date_icon_style, self.up_to_date_icon_color)
         };
-        icon::from_svg_bytes(bytes).icon().size(size)
+        status_icon_handle(available, style, color)
+            .icon()
+            .size(size)
     }
 
     fn section(
@@ -238,6 +267,15 @@ impl Window {
     }
 }
 
+fn status_icon_handle(available: bool, style: usize, color: bool) -> icon::Handle {
+    let icons = if available {
+        ICON_AVAILABLE_SVG
+    } else {
+        ICON_UP_TO_DATE_SVG
+    };
+    icon::from_svg_bytes(icons.get(style).copied().unwrap_or(icons[0])).symbolic(!color)
+}
+
 impl cosmic::Application for Window {
     type Message = Message;
     type Executor = cosmic::SingleThreadExecutor;
@@ -255,6 +293,25 @@ impl cosmic::Application for Window {
             .and_then(|c| c.get::<String>(LAST_AUTO_UPDATE_KEY).ok())
             .filter(|s| !s.is_empty());
 
+        let available_icon_color = config
+            .as_ref()
+            .and_then(|c| c.get::<bool>(AVAILABLE_COLOR_KEY).ok())
+            .unwrap_or(true);
+        let up_to_date_icon_color = config
+            .as_ref()
+            .and_then(|c| c.get::<bool>(UP_TO_DATE_COLOR_KEY).ok())
+            .unwrap_or(true);
+        let available_icon_style = config
+            .as_ref()
+            .and_then(|c| c.get::<usize>(AVAILABLE_STYLE_KEY).ok())
+            .filter(|&i| i < ICON_STYLES.len())
+            .unwrap_or_default();
+        let up_to_date_icon_style = config
+            .as_ref()
+            .and_then(|c| c.get::<usize>(UP_TO_DATE_STYLE_KEY).ok())
+            .filter(|&i| i < ICON_STYLES.len())
+            .unwrap_or_default();
+
         let mut window = Self {
             core,
             popup: None,
@@ -268,6 +325,10 @@ impl cosmic::Application for Window {
             install_pending: false,
             config,
             auto_update,
+            available_icon_color,
+            up_to_date_icon_color,
+            available_icon_style,
+            up_to_date_icon_style,
             show_settings: false,
             release: ReleaseStatus::Unknown,
             self_updating: false,
@@ -498,6 +559,47 @@ impl cosmic::Application for Window {
                     let tag = tag.clone();
                     self.self_updating = true;
                     return Self::do_self_update(tag);
+                }
+                Task::none()
+            }
+            Message::SetAvailableIconColor(color) => {
+                self.available_icon_color = color;
+                if let Some(cfg) = &self.config
+                    && let Err(e) = cfg.set(AVAILABLE_COLOR_KEY, color)
+                {
+                    tracing::warn!("could not persist available icon color: {e}");
+                }
+                Task::none()
+            }
+            Message::SetUpToDateIconColor(color) => {
+                self.up_to_date_icon_color = color;
+                if let Some(cfg) = &self.config
+                    && let Err(e) = cfg.set(UP_TO_DATE_COLOR_KEY, color)
+                {
+                    tracing::warn!("could not persist up-to-date icon color: {e}");
+                }
+                Task::none()
+            }
+            Message::SetAvailableIconStyle(index) | Message::SetUpToDateIconStyle(index)
+                if index >= ICON_STYLES.len() =>
+            {
+                Task::none()
+            }
+            Message::SetAvailableIconStyle(index) => {
+                self.available_icon_style = index;
+                if let Some(cfg) = &self.config
+                    && let Err(e) = cfg.set(AVAILABLE_STYLE_KEY, index)
+                {
+                    tracing::warn!("could not persist available icon style: {e}");
+                }
+                Task::none()
+            }
+            Message::SetUpToDateIconStyle(index) => {
+                self.up_to_date_icon_style = index;
+                if let Some(cfg) = &self.config
+                    && let Err(e) = cfg.set(UP_TO_DATE_STYLE_KEY, index)
+                {
+                    tracing::warn!("could not persist up-to-date icon style: {e}");
                 }
                 Task::none()
             }
@@ -805,8 +907,10 @@ impl cosmic::Application for Window {
 }
 
 impl Window {
-    /// The settings panel: version, applet self-update check, and the
-    /// auto-update toggle.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The settings layout is built in display order"
+    )]
     fn settings_view(&self) -> Element<'_, Message> {
         let Spacing {
             space_xxs,
@@ -827,13 +931,18 @@ impl Window {
         );
 
         // Current applet version.
-        let version_row = settings::item("Version", text::body(updater::CURRENT_VERSION));
+        let version_row = row![
+            text::caption("Version").width(Length::Fill),
+            text::caption(updater::CURRENT_VERSION),
+        ]
+        .align_y(Alignment::Center);
 
         // Manual "check GitHub" button (disabled mid-check / mid-update).
         // Labelled distinctly from the main popup's package-update check so the
         // two aren't mistaken for each other.
         let busy = matches!(self.release, ReleaseStatus::Checking) || self.self_updating;
         let check_button = button::standard("Check for new version")
+            .font_size(12)
             .leading_icon(icon::from_name("software-update-available-symbolic").symbolic(true))
             .on_press_maybe((!busy).then_some(Message::CheckRelease))
             .width(Length::Fill);
@@ -849,6 +958,7 @@ impl Window {
                 format!("{tag} is available"),
                 (!self.self_updating).then(|| {
                     button::suggested("Update now")
+                        .font_size(12)
                         .on_press(Message::SelfUpdate(tag.clone()))
                         .into()
                 }),
@@ -870,25 +980,60 @@ impl Window {
         }
 
         // Auto-update toggle.
-        let auto_row = settings::item(
-            "Automatically update the applet",
+        let auto_row = row![
+            text::caption("Automatically update the applet").width(Length::Fill),
             toggler(self.auto_update).on_toggle(Message::SetAutoUpdate),
-        );
-
-        // Spell out that this panel is about the applet itself, not the system
-        // and app updates the main view tracks.
-        let subtitle = padded_control(text::caption(
-            "Updates for the applet itself — separate from the system & app updates it lists.",
-        ))
-        .padding([0, space_m]);
+        ]
+        .align_y(Alignment::Center);
 
         let content = column![
-            header,
-            subtitle,
+            padded_control(settings::item(
+                "Updates available",
+                row![
+                    status_icon_handle(true, self.available_icon_style, self.available_icon_color)
+                        .icon()
+                        .size(22),
+                    dropdown(
+                        ICON_STYLES,
+                        Some(self.available_icon_style),
+                        Message::SetAvailableIconStyle
+                    ),
+                ]
+                .spacing(space_s)
+                .align_y(Alignment::Center),
+            )),
+            padded_control(settings::item(
+                "Color for available updates",
+                toggler(self.available_icon_color).on_toggle(Message::SetAvailableIconColor),
+            )),
+            padded_control(settings::item(
+                "Up to date",
+                row![
+                    status_icon_handle(
+                        false,
+                        self.up_to_date_icon_style,
+                        self.up_to_date_icon_color
+                    )
+                    .icon()
+                    .size(22),
+                    dropdown(
+                        ICON_STYLES,
+                        Some(self.up_to_date_icon_style),
+                        Message::SetUpToDateIconStyle
+                    ),
+                ]
+                .spacing(space_s)
+                .align_y(Alignment::Center),
+            )),
+            padded_control(settings::item(
+                "Color for up to date",
+                toggler(self.up_to_date_icon_color).on_toggle(Message::SetUpToDateIconColor),
+            )),
+            padded_control(divider::horizontal::default()),
+            padded_control(text::heading("About")),
             padded_control(version_row),
             padded_control(check_button),
             padded_control(status_col).padding([space_xxs, space_m]),
-            padded_control(divider::horizontal::default()),
             padded_control(auto_row),
         ]
         .spacing(space_xxs);
@@ -896,9 +1041,51 @@ impl Window {
         self.core
             .applet
             .popup_container(
-                container(content.spacing(space_xxs).padding([space_s, 0]))
-                    .width(Length::Fixed(360.0)),
+                container(
+                    column![header, scrollable(content).height(Length::Shrink)]
+                        .spacing(space_xxs)
+                        .padding([space_s, 0]),
+                )
+                .width(Length::Fixed(360.0))
+                .max_height(560.0),
             )
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_styles_keep_states_distinct_and_follow_theme_in_monochrome() {
+        assert_eq!(ICON_STYLES.len(), 5);
+        for available in [false, true] {
+            let icons = if available {
+                ICON_AVAILABLE_SVG
+            } else {
+                ICON_UP_TO_DATE_SVG
+            };
+            let svg_id = |handle: icon::Handle| match handle.data {
+                icon::Data::Svg(svg) => svg.id(),
+                icon::Data::Image(_) => panic!("expected an SVG icon"),
+            };
+            for (i, svg) in icons.iter().enumerate() {
+                assert!(!icons[..i].contains(svg));
+                let monochrome = status_icon_handle(available, i, false);
+                let color = status_icon_handle(available, i, true);
+                assert!(monochrome.symbolic);
+                assert!(!color.symbolic);
+                assert_eq!(svg_id(monochrome), svg_id(icon::from_svg_bytes(*svg)));
+                assert_eq!(svg_id(color), svg_id(icon::from_svg_bytes(*svg)));
+            }
+            assert_eq!(
+                svg_id(status_icon_handle(available, usize::MAX, false)),
+                svg_id(status_icon_handle(available, 0, false))
+            );
+        }
+        for (available, up_to_date) in ICON_AVAILABLE_SVG.iter().zip(ICON_UP_TO_DATE_SVG) {
+            assert_ne!(*available, up_to_date);
+        }
     }
 }
