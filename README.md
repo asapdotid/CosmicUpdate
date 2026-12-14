@@ -29,7 +29,7 @@ be added to the COSMIC panel or dock like any built-in applet.
   the full Store UI.
 - **Settings** (the ⚙ button in the popup header) shows the applet's own
   version and lets it keep itself up to date:
-  - **"Check for new version"** queries the latest [GitHub release](https://github.com/davidboulay/CosmicUpdate/releases)
+  - **"Check for new version"** queries the latest [GitHub release](https://github.com/asapdotid/CosmicUpdate/releases)
     and tells you whether a newer version is out. (This is distinct from the
     main popup's **"Check for updates"**, which scans for system & app updates.)
   - **"Automatically update the applet"** — when enabled, a newer release is

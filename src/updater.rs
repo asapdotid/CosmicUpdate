@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 
 /// GitHub `owner/repo` the releases are published under (matches `install.sh`).
-const REPO: &str = "davidboulay/CosmicUpdate";
+const REPO: &str = "asapdotid/CosmicUpdate";
 /// Release asset name for the binary (matches `install.sh`).
 const BIN: &str = "cosmic-applet-updates";
 
