@@ -17,6 +17,34 @@ const BIN: &str = "cosmic-applet-updates";
 /// The version this build was compiled as.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// NetworkManager can report a captive portal or no connectivity before we contact GitHub.
+// If it is unavailable or unsure, the GitHub request remains the definitive check.
+async fn network_status() -> Option<u32> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let conn = zbus::Connection::system().await.ok()?;
+        let proxy = zbus::Proxy::new(
+            &conn,
+            "org.freedesktop.NetworkManager",
+            "/org/freedesktop/NetworkManager",
+            "org.freedesktop.NetworkManager",
+        )
+        .await
+        .ok()?;
+        proxy.get_property("Connectivity").await.ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn check_network(status: Option<u32>) -> Result<(), &'static str> {
+    match status {
+        Some(1) => Err("No network connection. Connect to the internet and try again."),
+        Some(2) => Err("Network sign-in required. Connect to the internet and try again."),
+        _ => Ok(()),
+    }
+}
+
 /// Ask GitHub for the latest release tag (e.g. "v0.2.0" or "0.2.0").
 ///
 /// Uses the *web* endpoint, not api.github.com: the releases/latest page
@@ -27,11 +55,21 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// # Errors
 /// Returns an error if `curl` cannot run, GitHub is unreachable, or no release exists.
 pub async fn latest_release() -> Result<String, String> {
+    check_network(network_status().await)?;
     let url = format!("https://github.com/{REPO}/releases/latest");
     // -I: headers only; without -L the 302 itself is the answer (exit 0 —
     // `-f` only fails on >= 400, e.g. the 404 of a repo with no releases).
     let output = tokio::process::Command::new("curl")
-        .args(["-fsI", "-A", BIN, &url])
+        .args([
+            "-fsI",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "30",
+            "-A",
+            BIN,
+            &url,
+        ])
         .output()
         .await
         .map_err(|e| {
@@ -177,6 +215,15 @@ pub fn relaunch(exe: &std::path::Path) -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_check_handles_offline_portal_and_unknown_status() {
+        assert!(check_network(Some(1)).is_err());
+        assert!(check_network(Some(2)).is_err());
+        for status in [None, Some(0), Some(3), Some(4), Some(99)] {
+            assert!(check_network(status).is_ok());
+        }
+    }
 
     #[test]
     fn extracts_location_tag() {
